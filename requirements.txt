@@ -1,0 +1,14 @@
+pandapower==3.2.1
+pandas
+numpy
+matplotlib
+numba
+openpyxl
+scipy
+networkx
+packaging
+tqdm
+deepdiff
+jupyterlab
+ipykernel
+pygraphviz
