@@ -1,14 +1,8 @@
-from collections import defaultdict
-from re import A
-
+from numpy.ma import isin
 import pandas as pd
 import numpy as np
 import networkx as nx
 from typing import Any
-
-from pandas import DataFrame
-from pyparsing import col
-from urllib3 import Retry
 from db_read import (
     read_table_from_reports
 )
@@ -19,11 +13,12 @@ def _get_table_columns() -> dict[str, list[str]]:
     return {
             "IBus": ["IDBus", "NomlkV"],
             "BusLoadSummary": ["ID", "LoadAmp", "MW", "Mvar", "PF"],
-            "LFR": ["IDFrom", "IDTo", "LFMW", "LFAmp", "TYPE"],
+            "LFR": ["IDFrom", "IDTo", "LFMW", "LFMvar", "LFAmp", "TYPE"],
             "Icable": ["ID", "FromBus", "ToBus"],
             "IXFMR2": ["ID", "FromBus", "ToBus"],
             "IXFMR3": ["ID", "Prim", "Second", "Tri", "PrimkV"],
-            "LFSourceLoad": ["ID", "IDTermBus", "OperatingAmp", "Type", 'BusNominalKV', "OperatingKW"]
+            "LFSourceLoad": ["ID", "IDTermBus", "OperatingAmp", "Type", 
+                             'BusNominalKV', "OperatingKW", "OperatingKvar"]
         }
 
 def _get_data(row: pd.Series, col_names: list[str] | str, props: dict[str, Any] = {}) -> dict[str, Any]:
@@ -34,22 +29,17 @@ def _get_data(row: pd.Series, col_names: list[str] | str, props: dict[str, Any] 
         res[col_name] = val
         match col_name:
             case "NomlkV" | "BusNominalKV" | "PrimkV": 
-                res["NomlkV"] = round(val, 2)
-            case "OperatingAmp" | "LFAmp" | "LFMW" | "LFAmp_ft" \
-                | "LFMW_ft" | "LFAmp_tf" | "LFMW_tf" | "LoadAmp":
-                res[col_name] = round(row.get(col_name, 0),1)
+                res["NomlkV"] = val
     return res
 
 
 class _AppData():
     def __init__(self, 
                  tables: dict[str, pd.DataFrame], 
-                 nework: nx.DiGraph,
                  labels: dict[str, list[str]]) -> None:
         self._tables = tables
         self._columns = _get_table_columns()
         self._labels = labels
-        self.network = nework
 
     # region Table
 
@@ -112,23 +102,32 @@ class _AppData():
     # endregion
 
 
-def _create_ctx(dfs: dict[str, pd.DataFrame], network:nx.DiGraph, labels: dict[str, list[str]] = {}) -> _AppData:
-    return _AppData(dfs, network, labels)
+def _create_ctx(dfs: dict[str, pd.DataFrame], labels: dict[str, list[str]] = {}) -> _AppData:
+    return _AppData(dfs, labels)
 
 # endregion
 
 # region Label
 
-def _get_default_labels() -> dict[str, list[str]]:
+def get_default_amp_labels() -> dict[str, list[str]]:
     return {
         "bus": ["IDBus", "NomlkV", "LoadAmp"],
         "cable": ["ID", "LFAmp"],
-        "xfmr2": ["ID", "LFMW_ft", "LFAmp_ft", "LFAmp_tf"],
+        "xfmr2": ["ID", "LFAmp_ft"],
         "xfmr3": ["LFAmp"],
         "source": ["ID", 'BusNominalKV'],
-        "source-lf": ["OperatingAmp", "OperatingKW"]
+        "source-lf": ["OperatingAmp"]
     }
 
+def get_default_power_labels() -> dict[str, list[str]]:
+    return {
+        "bus": ["IDBus", "NomlkV", "MW", "Mvar"],
+        "cable": ["ID", "LFMW", "LFMvar"],
+        "xfmr2": ["ID", "LFMW_ft", "LFMvar_ft"],
+        "xfmr3": ["LFMW", "LFMvar"],
+        "source": ["ID", 'BusNominalKV'],
+        "source-lf": ["OperatingKW", "OperatingKvar"]
+    }
 
 def _get_label(props: dict[str, Any], col_names: list[str] | str) -> str:
     cols = [col_names] if isinstance(col_names, str) else col_names
@@ -138,14 +137,14 @@ def _get_label(props: dict[str, Any], col_names: list[str] | str) -> str:
         if col_name in props:
             val = props.get(col_name, None)
             if val:
+                val = round(val, 1) if isinstance(val, float) else val
                 match col_name:
                     case "NomlkV" | "BusNominalKV" | "PrimkV": 
-                        vals.append(f"{round(val, 2)}kV")
-                    case "OperatingAmp" | "LFAmp" | "LFMW" | "LFAmp_ft" \
-                        | "LFMW_ft" | "LFAmp_tf" | "LFMW_tf" | "LoadAmp":
-                        vals.append(f"{round(val,1)}A")
-                    case "MW":
-                        vals.append(f"{round(val,1)}MW")
+                        vals.append(f"{round(props[col_name], 2)}kV")
+                    case "OperatingAmp" | "LoadAmp":
+                        vals.append(f"{val}A")
+                    case "MW" | "Mvar":
+                        vals.append(f"{val}{col_name}")
                     case _:
                         vals.append(str(val))
     return "\n".join(vals)
@@ -157,29 +156,46 @@ def _get_lfamp_label(props: dict[str, Any] | pd.Series, col_names: list[str] | s
     for col in col_names:
         val = props.get(col, None)
         if val:
+            val = round(val, 1) if isinstance(val, float) else val
             match col:
-                case "ID":
-                    vals.append(props["ID"])
                 case "LFAmp_ft":
-                    vals.append(f"{np.sign(props["LFMW_ft"]) * props["LFAmp_ft"]}A")
-                    vals.append(f"({props["LFAmp_tf"]}A)")
+                    vals.append(f"{np.sign(props["LFMW_ft"]) * val}A")
+                    vals.append(f"({round(props["LFAmp_tf"],1)}A)")
                 case "LFAmp":
-                    vals.append(f"{np.sign(props["LFMW"]) * props["LFAmp"]}A")
+                    vals.append(f"{np.sign(props["LFMW"]) * val}A")
                 case "OperatingAmp":
-                    vals.append(f"{round(val, 1)}A")
+                    vals.append(f"{val}A")
                 case "OperatingKW":
-                    vals.append(f"{round(val, 1)}KW")
+                    vals.append(f"{val}KW")
+                case "OperatingKvar":
+                    vals.append(f"{val}Kvar")
+                case "LFMW" | "LFMW_ft":
+                    vals.append(f"{val}MW")
+                case "LFMvar" | "LFMvar_ft":
+                    vals.append(f"{val}Mvar")
+                case _:
+                    vals.append(str(val))
     return "\n".join(vals)
 
 
 def _get_xmfr3_label(props: dict[str, Any] | pd.Series, col_names: list[str] | str) -> str:
     cols = [col_names] if isinstance(col_names, str) else col_names
-    vals: list[str] = []
-    vals += [f"{props["ID"]}{col}" for col in col_names if col in ["Prim", "Second", "Tri"]]
-    sign = 1 if "Prim" in col_names else -1 
-    if "LFAmp" in cols:
-        amp = round(sign * np.sign(props["LFMW"]) * props["LFAmp"], 1)
-        vals.append(f"{amp}A")
+    vals: list[str] = [f"{props["ID"]}{col}" for col in col_names if col in ["Prim", "Second", "Tri"]]
+    for col in col_names:
+        val = props.get(col, None)
+        if val:
+            val = round(val, 1) if isinstance(val, float) else val
+            sign = 1 if "Prim" in col_names else -1 
+            match col:
+                case "LFAmp":
+                    amp = round(sign * np.sign(props["LFMW"]) * props["LFAmp"], 1)
+                    vals.append(f"{amp}A")
+                case "LFMW":
+                    vals.append(f"{sign * val}MW")
+                case "LFMvar":
+                    vals.append(f"{sign * val}Mvar")
+                case _:
+                    vals.append(str(val))
     return "\n".join(vals)
 
 # endregion
@@ -192,59 +208,68 @@ def read_report_descriptions(rpt_files: list[str]) -> pd.DataFrame:
 
 
 def build_network(dfs: dict[str, pd.DataFrame], labels: dict[str, list[str]] = {}) -> nx.DiGraph:
-    lbl = labels or _get_default_labels()
+    lbl = labels or get_default_power_labels()
 
     nw = nx.DiGraph()
-    ctx = _AppData(dfs, nw, lbl)
+    ctx = _AppData(dfs, lbl)
 
-    _add_bus(ctx)
-    _add_cable(ctx)
-    _add_xfmr2(ctx)
-    _add_xfmr3(ctx)
-    _add_source(ctx)
+    nodes = _add_bus(ctx)
+    nw.add_nodes_from(nodes)
+
+    edges = _add_cable(ctx)
+    nw.add_edges_from(edges)
+
+    edges = _add_xfmr2(ctx)
+    nw.add_edges_from(edges)
+
+    d = _add_xfmr3(ctx)
+    nw.add_nodes_from(d["nodes"])
+    nw.add_edges_from(d["edges"])
+
+    d = _add_source(ctx)
+    nw.add_nodes_from(d["nodes"])
+    nw.add_edges_from(d["edges"])
+
     return nw
 
 # region Build Network
 
-def _add_bus(ctx: _AppData):
+def _add_bus(ctx: _AppData) -> list[tuple[str, dict]]:
     df: pd.DataFrame = ctx.bustable()
     nodes = [(row["IDBus"], _get_data(row, df.columns.tolist(), {'ItemType': 'B'})) 
                 for _, row in df.iterrows()]
     for n, d in nodes:
         d["label"] = _get_label(d, ctx.labels("bus"))
-    ctx.network.add_nodes_from(nodes)
+    return nodes
 
 
-def _add_cable(ctx: _AppData):
+def _add_cable(ctx: _AppData) -> list[tuple[str, str, dict]]:
     df: pd.DataFrame = ctx.cabletable()
     edges = [(row["FromBus"], row["ToBus"], 
               _get_data(row, df.columns.tolist(), {'ItemType': 'C'})) 
                 for _, row in df.iterrows()]
     for _, _, d in edges:
         d["label"] = _get_lfamp_label(d, ctx.labels("cable"))
-    ctx.network.add_edges_from(edges)
+    return edges
 
 
-def _add_xfmr2(ctx: _AppData):
+def _add_xfmr2(ctx: _AppData) -> list[tuple[str, str, dict]]:
     df: pd.DataFrame = ctx.xfmr2table()
     edges = [(row["FromBus"], row["ToBus"], 
               _get_data(row, df.columns.tolist(), {'ItemType': 'T2'})) 
                 for _, row in df.iterrows()]
     for _, _, d in edges:
         d["label"] = _get_lfamp_label(d, ctx.labels("xfmr2"))
-    ctx.network.add_edges_from(edges)
+    return edges
 
 
-def _add_xfmr3(ctx: _AppData):
+def _add_xfmr3(ctx: _AppData) -> dict:
     # node
     df: pd.DataFrame = ctx.table("IXFMR3")
     nodes = [(row["ID"], _get_data(row, df.columns.tolist(), {'ItemType': 'T3'})) 
                 for _, row in df.iterrows()]
     for n, d in nodes:
         d["label"] = f"{n}\n{d["NomlkV"]}kV"
-
-    nw = ctx.network
-    nw.add_nodes_from(nodes)
 
     df = ctx.table("LFR")
     for n, d in nodes:
@@ -264,31 +289,33 @@ def _add_xfmr3(ctx: _AppData):
         d["LFAmpTri"] = _get_xmfr3_label(row, ctx.xfmr3label("Tri"))
 
     # Primary edge
-    edges =[(d["Prim"], n,
+    edges1 =[(d["Prim"], n,
              {"ID": n + "Prim", 
               "label": d["LFAmpPrim"],
               'ItemType': 'T3P'}) 
             for n, d in nodes]
-    nw.add_edges_from(edges)
 
     # Secondary edge
-    edges =[(n, d["Second"],
+    edges2 =[(n, d["Second"],
             {"ID": n + "Second", 
             "label": d["LFAmpSecond"],
             'ItemType': 'T3S'}) 
         for n, d in nodes]
-    nw.add_edges_from(edges)
 
     # Tertiary edge
-    edges =[(n, d["Tri"],
+    edges3 =[(n, d["Tri"],
             {"ID": n + "Tri", 
              "label": d["LFAmpTri"],
              'ItemType': 'T3T'}) 
         for n, d in nodes]
-    nw.add_edges_from(edges)
+
+    return {
+        "nodes": nodes,
+        "edges": edges1 + edges2 + edges3
+    }
 
 
-def _add_source(ctx: _AppData):
+def _add_source(ctx: _AppData) -> dict:
     # node
     df: pd.DataFrame = ctx.table("LFSourceLoad")
     nodes = [(row["ID"],  _get_data(row, df.columns.tolist(), {'ItemType': "SRC"})) 
@@ -297,15 +324,16 @@ def _add_source(ctx: _AppData):
     for n, d in nodes:
         d["label"] = _get_label(d, ctx.labels("source"))
 
-    nw = ctx.network
-    nw.add_nodes_from(nodes)
-
     # edge
     edges = [(row["ID"], row["IDTermBus"],  _get_data(row,  df.columns.tolist(), {'ItemType': 'SRC'})) 
                 for _, row in df.iterrows() 
                 if row["Type"] in [20, 21, 22]]
     for _, _, d in edges:
         d["label"] = _get_lfamp_label(d, ctx.labels("source-lf"))
-    nw.add_edges_from(edges)
+
+    return {
+        "nodes": nodes,
+        "edges": edges
+    }
 
 # endregion
