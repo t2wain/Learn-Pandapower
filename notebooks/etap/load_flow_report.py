@@ -1,3 +1,4 @@
+
 from numpy.ma import isin
 import pandas as pd
 import numpy as np
@@ -13,12 +14,13 @@ def _get_table_columns() -> dict[str, list[str]]:
     return {
             "IBus": ["IDBus", "NomlkV"],
             "BusLoadSummary": ["ID", "LoadAmp", "MW", "Mvar", "PF"],
-            "LFR": ["IDFrom", "IDTo", "LFMW", "LFMvar", "LFAmp", "TYPE"],
+            "LFR": ["IDFrom", "IDTo", "LFMW", "LFMvar", "LFAmp", "TYPE", "VoltMag", "VoltAng"],
             "Icable": ["ID", "FromBus", "ToBus"],
             "IXFMR2": ["ID", "FromBus", "ToBus"],
             "IXFMR3": ["ID", "Prim", "Second", "Tri", "PrimkV"],
             "LFSourceLoad": ["ID", "IDTermBus", "OperatingAmp", "Type", 
-                             'BusNominalKV', "OperatingKW", "OperatingKvar"]
+                             'BusNominalKV', "OperatingKW", "OperatingKvar",
+                             "PercentVt"]
         }
 
 def _get_data(row: pd.Series, col_names: list[str] | str, props: dict[str, Any] = {}) -> dict[str, Any]:
@@ -49,11 +51,26 @@ class _AppData():
     def bustable(self) -> pd.DataFrame:
         df: pd.DataFrame = self.table("IBus")
         df2: pd.DataFrame = self.table("BusLoadSummary")
+        df3: pd.DataFrame = self.table("LFR")
+        df3 = df3[["IDFrom", "VoltMag", "VoltAng"]][df3["VoltMag"] > 0]
+        df3 = df3.drop_duplicates()
+
         df = df.merge(
-            df2,
+            df2, 
+            left_on=["IDBus"], 
+            right_on=["ID"], 
+            how="left"
+        ).drop(
+            columns=["ID"]
+        ).merge(
+            df3,
             left_on=["IDBus"],
-            right_on=["ID"]
-        ) 
+            right_on=["IDFrom"],
+            how="left"
+        ).drop(
+            columns=["IDFrom"]
+        )
+
         return df
 
     def cabletable(self) -> pd.DataFrame:
@@ -107,7 +124,7 @@ def _create_ctx(dfs: dict[str, pd.DataFrame], labels: dict[str, list[str]] = {})
 
 # endregion
 
-# region Label
+# region Default Label
 
 def get_default_amp_labels() -> dict[str, list[str]]:
     return {
@@ -119,6 +136,7 @@ def get_default_amp_labels() -> dict[str, list[str]]:
         "source-lf": ["OperatingAmp"]
     }
 
+
 def get_default_power_labels() -> dict[str, list[str]]:
     return {
         "bus": ["IDBus", "NomlkV", "MW", "Mvar"],
@@ -128,6 +146,21 @@ def get_default_power_labels() -> dict[str, list[str]]:
         "source": ["ID", 'BusNominalKV'],
         "source-lf": ["OperatingKW", "OperatingKvar"]
     }
+
+
+def get_default_voltage_labels() -> dict[str, list[str]]:
+    return {
+        "bus": ["IDBus", "NomlkV", "VoltMag"],
+        "cable": ["ID", "LFAmp"],
+        "xfmr2": ["ID", "LFAmp_ft"],
+        "xfmr3": ["LFAmp"],
+        "source": ["ID", 'BusNominalKV', "PercentVt"],
+        "source-lf": ["OperatingAmp"]
+    }
+
+# endregion
+
+# region Label
 
 def _get_label(props: dict[str, Any], col_names: list[str] | str) -> str:
     cols = [col_names] if isinstance(col_names, str) else col_names
@@ -145,6 +178,10 @@ def _get_label(props: dict[str, Any], col_names: list[str] | str) -> str:
                         vals.append(f"{val}A")
                     case "MW" | "Mvar":
                         vals.append(f"{val}{col_name}")
+                    case "VoltMag" | "PercentVt":
+                        val = round(props[col_name]/100, 2)
+                        if not np.isnan(val):
+                            vals.append(f"V:{val}pu")
                     case _:
                         vals.append(str(val))
     return "\n".join(vals)
@@ -207,7 +244,12 @@ def read_report_descriptions(rpt_files: list[str]) -> pd.DataFrame:
        'Config', 'Revision']]
 
 
-def build_network(dfs: dict[str, pd.DataFrame], labels: dict[str, list[str]] = {}) -> nx.DiGraph:
+def build_network(
+        dfs: dict[str, pd.DataFrame], 
+        labels: dict[str, list[str]] = {}, 
+        add_load: bool = False
+    ) -> nx.DiGraph:
+    
     lbl = labels or get_default_power_labels()
 
     nw = nx.DiGraph()
@@ -229,6 +271,11 @@ def build_network(dfs: dict[str, pd.DataFrame], labels: dict[str, list[str]] = {
     d = _add_source(ctx)
     nw.add_nodes_from(d["nodes"])
     nw.add_edges_from(d["edges"])
+
+    if add_load:
+        d = _add_source(ctx, add_load)
+        nw.add_nodes_from(d["nodes"])
+        nw.add_edges_from(d["edges"])
 
     return nw
 
@@ -315,19 +362,48 @@ def _add_xfmr3(ctx: _AppData) -> dict:
     }
 
 
-def _add_source(ctx: _AppData) -> dict:
+def _add_source(ctx: _AppData, add_load: bool = False) -> dict:
     # node
     df: pd.DataFrame = ctx.table("LFSourceLoad")
-    nodes = [(row["ID"],  _get_data(row, df.columns.tolist(), {'ItemType': "SRC"})) 
-                for _, row in df.iterrows() 
-                if row["Type"] in [20, 21, 22]]
+    flt: pd.Series = df["Type"].isin([20, 21, 22])
+    if add_load: flt = ~flt
+    df = df[flt]
+    itemtype = "LD" if add_load else "SRC"
+
+    nodes = [(row["ID"],  _get_data(row, df.columns.tolist(), {'ItemType': itemtype})) 
+                for _, row in df.iterrows()]
     for n, d in nodes:
         d["label"] = _get_label(d, ctx.labels("source"))
 
     # edge
-    edges = [(row["ID"], row["IDTermBus"],  _get_data(row,  df.columns.tolist(), {'ItemType': 'SRC'})) 
+    edges = [(row["ID"], row["IDTermBus"],  _get_data(row,  df.columns.tolist(), {'ItemType': itemtype})) 
+                for _, row in df.iterrows()]
+    
+    if add_load:
+        edges = [(n2, n1, d) for n1, n2, d in edges]
+    
+    for _, _, d in edges:
+        d["label"] = _get_lfamp_label(d, ctx.labels("source-lf"))
+
+    return {
+        "nodes": nodes,
+        "edges": edges
+    }
+
+
+def _add_load(ctx: _AppData) -> dict:
+    # node
+    df: pd.DataFrame = ctx.table("LFSourceLoad")
+    nodes = [(row["ID"],  _get_data(row, df.columns.tolist(), {'ItemType': "LD"})) 
                 for _, row in df.iterrows() 
-                if row["Type"] in [20, 21, 22]]
+                if row["Type"] not in [20, 21, 22]]
+    for n, d in nodes:
+        d["label"] = _get_label(d, ctx.labels("source"))
+
+    # edge
+    edges = [(row["IDTermBus"], row["ID"],  _get_data(row,  df.columns.tolist(), {'ItemType': 'LD'})) 
+                for _, row in df.iterrows() 
+                if row["Type"] not in [20, 21, 22]]
     for _, _, d in edges:
         d["label"] = _get_lfamp_label(d, ctx.labels("source-lf"))
 
