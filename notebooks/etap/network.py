@@ -25,7 +25,7 @@ def _get_edge_labels(nw: nx.DiGraph, attr_names: list[str]) -> dict[Any, str]:
     return labels
 
 
-def configure_plot(nw: nx.DiGraph) -> dict:
+def configure_plot(nw: nx.DiGraph) -> dict[str, tuple[float, ...]]:
     A : AGraph = nx.nx_agraph.to_agraph(nw)
 
     A.graph_attr.update(
@@ -33,16 +33,23 @@ def configure_plot(nw: nx.DiGraph) -> dict:
         nodesep="1.0"    # default ~0.25
     )
 
-    for e in A.edges():
-        e.attr["minlen"] = 5
+    A.edge_attr["minlen"] = 5
+    
+    # for e in A.edges():
+    #     e.attr["minlen"] = 5
 
-    A.layout(prog="dot")
+    return get_position_attr(A, True)
 
-    pos = {
-        n.get_name(): tuple(map(float, n.attr["pos"].split(",")))
-        for n in A.nodes()
-    }
 
+def get_position_attr(agraph: AGraph, do_layout: bool = False) -> dict[str, tuple[float, ...]]:
+    pos = {}
+    if do_layout:
+        agraph.layout(prog="dot")
+    if agraph.has_layout:
+        pos = {
+            n.get_name(): tuple(map(float, n.attr["pos"].split(",")))
+            for n in agraph.nodes()
+        }
     return pos
 
 

@@ -5,7 +5,8 @@ import numpy as np
 import networkx as nx
 from typing import Any
 from db_read import (
-    read_table_from_reports
+    read_table_from_reports,
+    read_all_tables
 )
 
 # region Data
@@ -242,6 +243,20 @@ def read_report_descriptions(rpt_files: list[str]) -> pd.DataFrame:
     return df_cases[['ID', 'LoadCat', 'LoadCatNo', 'LoadType', 'Method', 'MaxIt',
        'Prec', 'Freq', 'Unit', 'FileN', 'Output',
        'Config', 'Revision']]
+
+
+def read_network(rpt_path: str, 
+                 lableset: str = "load", 
+                 add_load: bool = False) -> nx.DiGraph:
+    dfs: dict = read_all_tables(rpt_path)
+    labels = {}
+    match lableset:
+        case "load": labels = get_default_power_labels()
+        case "volt": labels = get_default_voltage_labels()
+        case "amp": labels = get_default_amp_labels()
+    # build the network
+    nw = build_network(dfs, labels, add_load)
+    return nw
 
 
 def build_network(
