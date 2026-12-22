@@ -33,6 +33,16 @@ def _get_data(row: pd.Series, col_names: list[str] | str, props: dict[str, Any] 
         match col_name:
             case "NomlkV" | "BusNominalKV" | "PrimkV": 
                 res["NomlkV"] = val
+            case "LFAmp_ft":
+                sign = np.sign(row["LFMW_ft"])
+                if sign < 0: res["EdgeReverse"] = True
+            case "LFAmp":
+                sign = np.sign(row["LFMW"])
+                if sign < 0: res["EdgeReverse"] = True
+            case "LFMW" | "LFMW_ft":
+                sign = np.sign(val)
+                if sign < 0: res["EdgeReverse"] = True
+
     return res
 
 
@@ -197,10 +207,12 @@ def _get_lfamp_label(props: dict[str, Any] | pd.Series, col_names: list[str] | s
             val = round(val, 1) if isinstance(val, float) else val
             match col:
                 case "LFAmp_ft":
-                    vals.append(f"{np.sign(props["LFMW_ft"]) * val}A")
+                    sign = np.sign(props["LFMW_ft"])
+                    vals.append(f"{sign * val}A")
                     vals.append(f"({round(props["LFAmp_tf"],1)}A)")
                 case "LFAmp":
-                    vals.append(f"{np.sign(props["LFMW"]) * val}A")
+                    sign = np.sign(props["LFMW"])
+                    vals.append(f"{sign * val}A")
                 case "OperatingAmp":
                     vals.append(f"{val}A")
                 case "OperatingKW":
@@ -208,6 +220,7 @@ def _get_lfamp_label(props: dict[str, Any] | pd.Series, col_names: list[str] | s
                 case "OperatingKvar":
                     vals.append(f"{val}Kvar")
                 case "LFMW" | "LFMW_ft":
+                    sign = np.sign(val)
                     vals.append(f"{val}MW")
                 case "LFMvar" | "LFMvar_ft":
                     vals.append(f"{val}Mvar")
@@ -216,9 +229,10 @@ def _get_lfamp_label(props: dict[str, Any] | pd.Series, col_names: list[str] | s
     return "\n".join(vals)
 
 
-def _get_xmfr3_label(props: dict[str, Any] | pd.Series, col_names: list[str] | str) -> str:
+def _get_xmfr3_label(props: dict[str, Any] | pd.Series, col_names: list[str] | str) -> tuple[str, bool]:
     cols = [col_names] if isinstance(col_names, str) else col_names
     vals: list[str] = [f"{props["ID"]}{col}" for col in col_names if col in ["Prim", "Second", "Tri"]]
+    isrev = None
     for col in col_names:
         val = props.get(col, None)
         if val:
@@ -226,15 +240,19 @@ def _get_xmfr3_label(props: dict[str, Any] | pd.Series, col_names: list[str] | s
             sign = 1 if "Prim" in col_names else -1 
             match col:
                 case "LFAmp":
-                    amp = round(sign * np.sign(props["LFMW"]) * props["LFAmp"], 1)
+                    sign *= np.sign(props["LFMW"])
+                    amp = round(sign * props["LFAmp"], 1)
                     vals.append(f"{amp}A")
+                    isrev = True if np.sign(amp) < 0 else None
                 case "LFMW":
-                    vals.append(f"{sign * val}MW")
+                    mw = sign * val
+                    vals.append(f"{mw}MW")
+                    isrev = True if np.sign(mw) < 0 else None
                 case "LFMvar":
                     vals.append(f"{sign * val}Mvar")
                 case _:
                     vals.append(str(val))
-    return "\n".join(vals)
+    return ("\n".join(vals) , isrev)
 
 # endregion
 
@@ -342,33 +360,42 @@ def _add_xfmr3(ctx: _AppData) -> dict:
         df["ID"] = n
 
         row = df.loc[d["Prim"]]
-        d["LFAmpPrim"] = _get_xmfr3_label(row, ctx.xfmr3label("Prim"))
+        (label, edgerev) = _get_xmfr3_label(row, ctx.xfmr3label("Prim"))
+        d["PrimEdgeLabel"] = label
+        d["PrimEdgeReverse"] = edgerev
 
         row = df.loc[d["Second"]]
-        d["LFAmpSecond"] = _get_xmfr3_label(row, ctx.xfmr3label("Second"))
+        (label, edgerev) = _get_xmfr3_label(row, ctx.xfmr3label("Second"))
+        d["SecondEdgeLabel"] = label
+        d["SecondEdgeReverse"] = edgerev
 
         row = df.loc[d["Tri"]]
-        d["LFAmpTri"] = _get_xmfr3_label(row, ctx.xfmr3label("Tri"))
+        (label, edgerev) = _get_xmfr3_label(row, ctx.xfmr3label("Tri"))
+        d["TriEdgeLabel"] = label
+        d["TriEdgeReverse"] = edgerev
 
     # Primary edge
     edges1 =[(d["Prim"], n,
-             {"ID": n + "Prim", 
-              "label": d["LFAmpPrim"],
-              'ItemType': 'T3P'}) 
+            {"ID": n + "Prim", 
+            "label": d["PrimEdgeLabel"],
+            "EdgeReverse": d["PrimEdgeReverse"],
+            'ItemType': 'T3P'}) 
             for n, d in nodes]
 
     # Secondary edge
     edges2 =[(n, d["Second"],
             {"ID": n + "Second", 
-            "label": d["LFAmpSecond"],
+            "label": d["SecondEdgeLabel"],
+            "EdgeReverse": d["SecondEdgeReverse"],
             'ItemType': 'T3S'}) 
         for n, d in nodes]
 
     # Tertiary edge
     edges3 =[(n, d["Tri"],
             {"ID": n + "Tri", 
-             "label": d["LFAmpTri"],
-             'ItemType': 'T3T'}) 
+            "label": d["TriEdgeLabel"],
+            "EdgeReverse": d["TriEdgeReverse"],
+            'ItemType': 'T3T'}) 
         for n, d in nodes]
 
     return {
