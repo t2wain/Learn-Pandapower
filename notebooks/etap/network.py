@@ -1,4 +1,5 @@
 import networkx as nx
+import pandas as pd
 from networkx.algorithms.approximation import steiner_tree
 from typing import Any
 from pygraphviz import AGraph
@@ -130,3 +131,110 @@ def get_sub_network(nw: nx.DiGraph, nodes: list[str]) -> nx.DiGraph:
 
 
     return final_DG
+
+
+def to_pandas(nw: nx.DiGraph, report_name: str = None) -> dict[str, pd.DataFrame]:
+    df_nodes = pd.DataFrame.from_dict(
+        dict(nw.nodes(data=True)),
+        orient="index"
+    )
+
+    df_nodes.index.name = "Bus"
+    df_edges = nx.to_pandas_edgelist(nw)
+
+    if report_name:
+        df_nodes["ReportName"] = report_name
+        df_edges["ReportName"] = report_name
+    
+    return {
+        "nodes": df_nodes,
+        "edges": df_edges
+    }
+
+
+def generate_network_text_with_edges(
+    G,
+    sources=None,
+    edge_attrs=None,
+    ascii_only=False,
+    vertical_chains=False,
+    max_depth=None,
+):
+    """
+    Generate NetworkX text with all incoming edge attributes.
+
+    For directed graphs, each node displays every incoming
+    edge and its attributes.
+
+    Parameters
+    ----------
+    G : nx.Graph or nx.DiGraph
+        Input graph.
+    sources : iterable, optional
+        Starting nodes for NetworkX traversal.
+    edge_attrs : iterable, optional
+        Edge attributes to include. None includes all.
+    ascii_only : bool
+        Use ASCII characters.
+    vertical_chains : bool
+        Display vertical chains.
+    max_depth : int, optional
+        Maximum traversal depth.
+
+    Returns
+    -------
+    str
+        NetworkX text representation.
+    """
+
+    H = G.copy()
+
+    for node in H.nodes:
+        label = str(node)
+
+        if G.is_directed():
+            incoming = G.in_edges(node, data=True)
+        else:
+            incoming = G.edges(node, data=True)
+
+        edge_descriptions = []
+
+        for source, target, attrs in incoming:
+
+            if edge_attrs is not None:
+                attrs = {
+                    key: attrs[key]
+                    for key in edge_attrs
+                    if key in attrs
+                }
+
+            attributes = ", ".join(
+                f"{key}={value}"
+                for key, value in attrs.items()
+            )
+
+            if G.is_directed():
+                edge_label = f"{source} -> {target}"
+            else:
+                edge_label = f"{source} -- {target}"
+
+            if attributes:
+                edge_label += f" ({attributes})"
+
+            edge_descriptions.append(edge_label)
+
+        if edge_descriptions:
+            label += " [" + "; ".join(edge_descriptions) + "]"
+
+        H.nodes[node]["_display_label"] = label
+
+    return "\n".join(
+        nx.generate_network_text(
+            H,
+            sources=sources,
+            with_labels="_display_label",
+            ascii_only=ascii_only,
+            vertical_chains=vertical_chains,
+            max_depth=max_depth,
+        )
+    )
