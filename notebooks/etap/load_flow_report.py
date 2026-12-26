@@ -433,25 +433,4 @@ def _add_source(ctx: _AppData, add_load: bool = False) -> dict:
     }
 
 
-# def _add_load(ctx: _AppData) -> dict:
-#     # node
-#     df: pd.DataFrame = ctx.table("LFSourceLoad")
-#     nodes = [(row["ID"],  _get_data(row, df.columns.tolist(), {'ItemType': "LD"})) 
-#                 for _, row in df.iterrows() 
-#                 if row["Type"] not in [20, 21, 22]]
-#     for n, d in nodes:
-#         d["label"] = _get_label(d, ctx.labels("source"))
-
-#     # edge
-#     edges = [(row["IDTermBus"], row["ID"],  _get_data(row,  df.columns.tolist(), {'ItemType': 'LD'})) 
-#                 for _, row in df.iterrows() 
-#                 if row["Type"] not in [20, 21, 22]]
-#     for _, _, d in edges:
-#         d["label"] = _get_lfamp_label(d, ctx.labels("source-lf"))
-
-#     return {
-#         "nodes": nodes,
-#         "edges": edges
-#     }
-
 # endregion
