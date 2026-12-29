@@ -21,7 +21,8 @@ def _get_table_columns() -> dict[str, list[str]]:
             "IXFMR3": ["ID", "Prim", "Second", "Tri", "PrimkV"],
             "LFSourceLoad": ["ID", "IDTermBus", "OperatingAmp", "Type", 
                              'BusNominalKV', "OperatingKW", "OperatingKvar",
-                             "PercentVt"]
+                             "PercentVt"],
+            "IConnect": ['ID', 'Type', 'From', 'ToSec']
         }
 
 def _get_data(row: pd.Series, col_names: list[str] | str, props: dict[str, Any] = {}) -> dict[str, Any]:
@@ -310,6 +311,15 @@ def build_network(
         nw.add_nodes_from(d["nodes"])
         nw.add_edges_from(d["edges"])
 
+    edges = _add_connect(ctx)
+    for e in edges:
+        (fn, tn, d) = e
+        has_edge = nw.has_edge(fn, tn)  \
+            or nw.has_edge(tn, fn) \
+            or (str(d["Type"]).strip() == "3W XFMR")
+        if not has_edge:
+            nw.add_edge(fn, tn, **d)
+            
     return nw
 
 # region Build Network
@@ -432,5 +442,14 @@ def _add_source(ctx: _AppData, add_load: bool = False) -> dict:
         "edges": edges
     }
 
+
+def _add_connect(ctx: _AppData) -> list[tuple[str, str, dict]]:
+    df: pd.DataFrame = ctx.table("IConnect")
+    edges = [(row["From"], row["ToSec"], 
+              _get_data(row, df.columns.tolist(), {'ItemType': 'Cn'})) 
+                for _, row in df.iterrows()]
+    for _, _, d in edges:
+        d["label"] = _get_lfamp_label(d, ctx.labels("cable"))
+    return edges
 
 # endregion

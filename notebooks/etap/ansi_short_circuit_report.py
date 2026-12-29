@@ -34,14 +34,15 @@ class _AppData():
         "IXFMR2": ["ID", "FromBus", "ToBus"],
         "IXFMR3": ["ID", "Prim", "Second", "Tri", "PrimkV"],
         "SCDuty": ["FaultedBus", 'FromBus', 'ToBus', 'kASymm1', 'kASymm2'],
-        "SCDSumMom": ['FaultedBus', "PDID", 'kASymm', 'kAASymm', 'kACrestAsym'],
+        "SCDSumMom": ['FaultedBus', "PDID", 'kASymm', 'kAASymm', 'kACrestAsym', 'X/R', 'MF'],
         "SCDSumInt": ['FaultedBus', "PDID", 'KASymm','AdjSym'],
         "IUtility": ['ID', 'ConnectedBus', 'KV'],
         "ISynGen": ['ID', 'ConnectedBus', 'KV'],
         "ISynMotor": ['ID', 'ConnectedBus', 'kV'],
         "IIndMachine": ['ID', 'ConnectedBus', 'KV'],
         "ILump": ['ID', 'ConnectedBus', 'KV'],
-        "IUPS": ['ID', 'ConnectedACBusin', 'InputkV']
+        "IUPS": ['ID', 'ConnectedACBusin', 'InputkV'],
+        "IConnect": ['ID', 'Type', 'From', 'ToSec']
     }
 
     def __init__(self, 
@@ -151,7 +152,7 @@ def _create_ctx(dfs: dict[str, pd.DataFrame], labels: dict[str, list[str]] = {})
 
 def get_default_momduty_labels() -> dict[str, list[str]]:
     return {
-        "bus": ["IDBus", "NomlkV", "kASymm", "kAASymm", "kACrestAsym"],
+        "bus": ["IDBus", "NomlkV", "kASymm", "kAASymm", "kACrestAsym", "X/R", "MF"],
         "cable": ["ID"],
         "xfmr2": ["ID"],
         "xfmr3": [],
@@ -162,23 +163,6 @@ def get_default_momduty_labels() -> dict[str, list[str]]:
         "edge-ld": ["kASymm1", "kASymm2"]
     }
 
-
-def get_default_scduty_labels() -> dict[str, list[str]]:
-    return {
-        "node": ["IDBus", "NomlkV", "kASymm1", "kASymm2"],
-        "edge": ["ID", "kASymm1", "kASymm2"]
-    }
-
-
-def get_default_voltage_labels() -> dict[str, list[str]]:
-    return {
-        "bus": ["IDBus", "NomlkV"],
-        "cable": ["ID"],
-        "xfmr2": ["ID"],
-        "xfmr3": [],
-        "source": ["ID"],
-        "source-br": []
-    }
 
 # endregion
 
@@ -194,6 +178,8 @@ def _get_label(props: dict[str, Any], col_names: list[str] | str) -> str:
             if val:
                 val = round(val, 2) if isinstance(val, float) else val
                 match col_name:
+                    case "IDBus" | "ID":
+                        vals.append(val)
                     case "NomlkV" | "BusNominalKV" | "PrimkV": 
                         vals.append(f"{round(props[col_name], 2)}kV")
                     case "kASymm":
@@ -206,10 +192,8 @@ def _get_label(props: dict[str, Any], col_names: list[str] | str) -> str:
                         vals.append(f"Asym: {val}kA")
                     case "kACrestAsym":
                         vals.append(f"Crest: {val}kA")
-                    case "MW" | "Mvar":
-                        vals.append(f"{val}{col_name}")
                     case _:
-                        vals.append(str(val))
+                        vals.append(f"{col_name}: {val}")
     return "\n".join(vals)
 
 
@@ -221,24 +205,6 @@ def _get_lfamp_label(props: dict[str, Any] | pd.Series, col_names: list[str] | s
         if val:
             val = round(val, 1) if isinstance(val, float) else val
             match col:
-                case "LFAmp_ft":
-                    sign = np.sign(props["LFMW_ft"])
-                    vals.append(f"{sign * val}A")
-                    vals.append(f"({round(props["LFAmp_tf"],1)}A)")
-                case "LFAmp":
-                    sign = np.sign(props["LFMW"])
-                    vals.append(f"{sign * val}A")
-                case "OperatingAmp":
-                    vals.append(f"{val}A")
-                case "OperatingKW":
-                    vals.append(f"{val}KW")
-                case "OperatingKvar":
-                    vals.append(f"{val}Kvar")
-                case "LFMW" | "LFMW_ft":
-                    sign = np.sign(val)
-                    vals.append(f"{val}MW")
-                case "LFMvar" | "LFMvar_ft":
-                    vals.append(f"{val}Mvar")
                 case _:
                     vals.append(str(val))
     return "\n".join(vals)
@@ -268,16 +234,10 @@ def read_report_descriptions(rpt_files: list[str]) -> pd.DataFrame:
 
 
 def read_network(rpt_path: str, 
-                 lableset: str = "mom", 
                  add_load: bool = False) -> tuple[nx.DiGraph, _AppData]:
     dfs: dict = read_all_tables(rpt_path)
-    labels = {}
-    match lableset:
-        case "mom": labels = get_default_momduty_labels()
-        case "scduty": labels = get_default_scduty_labels()
-    # build the network
-    nw = build_network(dfs, labels, add_load)
-    return nw
+    labels = get_default_momduty_labels()
+    return build_network(dfs, labels, add_load)
 
 
 def set_scduty_label(ctx: _AppData, nw: nx.DiGraph, faulted_bus: str):
@@ -289,7 +249,9 @@ def set_scduty_label(ctx: _AppData, nw: nx.DiGraph, faulted_bus: str):
             d["label"] = _get_label(d, ctx.labels("node"))
 
     for _, _, d in nw.edges(data=True):
-        if not d["ItemType"] in ["LD", "SRC"]:
+        if d["ItemType"] in ["LD", "SRC"]:
+            d["label"] = ""
+        else: 
             d["label"] = _get_label(d, ctx.labels("edge"))
     df = ctx.branchtable_scduty(faulted_bus)
     for _, row in df.iterrows():
@@ -334,6 +296,13 @@ def build_network(
         d = _add_load(ctx)
         nw.add_nodes_from(d["nodes"])
         nw.add_edges_from(d["edges"])
+
+    edges = _add_connect(ctx)
+    for e in edges:
+        (fn, tn, d) = e
+        has_edge = nw.has_edge(fn, tn) or nw.has_edge(tn, fn)
+        if not has_edge:
+            nw.add_edge(fn, tn, **d)
 
     return (nw, ctx)
 
@@ -454,5 +423,16 @@ def _add_load(ctx: _AppData) -> dict:
         "nodes": nodes,
         "edges": edges
     }
+
+
+def _add_connect(ctx: _AppData) -> list[tuple[str, str, dict]]:
+    df: pd.DataFrame = ctx.table("IConnect")
+    edges = [(row["From"], row["ToSec"], 
+              _get_data(row, df.columns.tolist(), {'ItemType': 'Cn'})) 
+                for _, row in df.iterrows()]
+    for _, _, d in edges:
+        d["label"] = _get_lfamp_label(d, ctx.labels("cable"))
+    return edges
+
 
 # endregion
